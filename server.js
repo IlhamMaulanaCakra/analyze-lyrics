@@ -70,15 +70,40 @@ const HALLUCINATION_PATTERNS = [
   /^subtitles? by .*$/i,
   /^transcribed by .*$/i,
   /^amara\.org$/i,
-  /^[♪♫•.\s]+$/
+  /^[♪♫•.\s]+$/,
+  // Common Japanese / CJK YouTube & MV intro/outro hallucinations
+  /ご視聴ありがとう/,
+  /チャンネル登録/,
+  /高評価.*お願い/,
+  /^(字幕|翻訳|音楽|bgm)[：:・\s]*/i,
+  /^(作詞|作曲|編曲|歌|ボーカル)[・／/：:\s]+/
 ];
+
+function stripInlineCreditPrefix(words) {
+  if (!Array.isArray(words) || words.length === 0) return words;
+  const compact = words.map(w => w.word).join('');
+  if (!/^(?:作詞|作曲|編曲|歌[：:]|ボーカル[：:]|字幕[：:])/.test(compact)) {
+    return words;
+  }
+
+  // Strip leading credit keyword / punctuation / Vocaloid hallucination tokens
+  const creditTokenRe = /^(?:作|詞|曲|編|作詞|作曲|編曲|歌|ボーカル|字幕|音楽|・|／|\/|：|:|、|初|音|ミ|ク|初音|初音ミク|VOCALOID)$/i;
+  let i = 0;
+  while (i < words.length && creditTokenRe.test(words[i].word.trim())) {
+    i++;
+  }
+  return words.slice(i);
+}
 
 function isHallucinatedSegment(seg) {
   const txt = (seg.text || '').trim();
   if (!txt) return true;
   if (typeof seg.no_speech_prob === 'number' && seg.no_speech_prob > 0.78) return true;
   if (typeof seg.avg_logprob === 'number' && seg.avg_logprob < -1.35) return true;
-  return HALLUCINATION_PATTERNS.some(rx => rx.test(txt));
+  // Don't drop a segment via credit prefix if it ALSO has real lyrics after the credit prefix
+  const pureCreditOnly = /^(?:(?:作詞|作曲|編曲|歌|ボーカル)[・／/：:\s]*)+(?:初音ミク|\S{1,6})?$/.test(txt.replace(/\s+/g, ''));
+  if (pureCreditOnly) return true;
+  return HALLUCINATION_PATTERNS.slice(0, 10).some(rx => rx.test(txt));
 }
 
 async function probeDurationSeconds(filePath) {
@@ -531,8 +556,14 @@ function fixWhisperIntroDrift(lines) {
   if (!Array.isArray(lines) || lines.length === 0) return lines;
 
   return lines.map((line, lineIdx) => {
-    if (!line.words || line.words.length === 0) return line;
-    const words = line.words.map(w => ({ ...w }));
+    if (!line.words || line.words.length === 0) return null;
+    let words = line.words.map(w => ({ ...w }));
+
+    // 0. Strip hallucinated Japanese/MV credit prefixes (e.g. "作詞・作曲・編曲 初音ミク ...")
+    if (lineIdx <= 1) {
+      words = stripInlineCreditPrefix(words);
+      if (words.length === 0) return null;
+    }
 
     // 1. If the first word of a line is stretched across silence/intro (> 2.2s), pull its start forward
     if (words[0].end - words[0].start > 2.2) {
@@ -568,7 +599,7 @@ function fixWhisperIntroDrift(lines) {
       end: words[words.length - 1].end,
       words
     };
-  });
+  }).filter(Boolean);
 }
 
 function buildEnhancedLrc(lines, metadata = {}) {
