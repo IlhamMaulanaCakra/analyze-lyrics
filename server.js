@@ -46,6 +46,7 @@ const GROQ_LANG_MAP = {
   english: 'en',
   indonesian: 'id',
   japanese: 'ja',
+  'japanese-romaji': 'en',
   korean: 'ko',
   spanish: 'es',
   french: 'fr',
@@ -82,11 +83,11 @@ const HALLUCINATION_PATTERNS = [
 function stripInlineCreditPrefix(words) {
   if (!Array.isArray(words) || words.length === 0) return words;
   const compact = words.map(w => w.word).join('');
-  if (!/^(?:作詞|作曲|編曲|歌[：:]|ボーカル[：:]|字幕[：:])/.test(compact)) {
+  if (!/^(?:[作詞曲編・／/:：]{0,4}(?:作詞|作曲|編曲|詞・|曲・)|歌[：:]|ボーカル[：:]|字幕[：:])/.test(compact)) {
     return words;
   }
 
-  // Strip leading credit tokens whether split ("作 詞 ・") or combined ("作詞・作曲・編曲")
+  // Strip leading credit tokens whether split ("詞 ・ 作 曲 ・ 編 曲") or combined ("作詞・作曲・編曲")
   const creditTokenRe = /^(?:[作詞曲編歌・／/:：、\s]|ボーカル|字幕|音楽|初音ミク|初音|ミク|初|音|ミ|ク|VOCALOID)+$/i;
   let i = 0;
   while (i < words.length && creditTokenRe.test(words[i].word.trim())) {
@@ -800,7 +801,7 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
         return_timestamps: 'word',
       };
       if (language) {
-        options.language = language;
+        options.language = language === 'japanese-romaji' ? 'english' : language;
       }
 
       const result = await transcriber(audioFloat32, options);
