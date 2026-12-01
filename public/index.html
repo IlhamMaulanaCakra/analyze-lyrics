@@ -103,8 +103,8 @@
             <label class="field-label">
               <span>Groq Model</span>
               <select id="groqModelSelect">
-                <option value="whisper-large-v3-turbo" selected>Whisper Large v3 Turbo (Fastest)</option>
-                <option value="whisper-large-v3">Whisper Large v3 (Max Accuracy)</option>
+                <option value="whisper-large-v3" selected>Whisper Large v3 (Best for Songs)</option>
+                <option value="whisper-large-v3-turbo">Whisper Large v3 Turbo (Fastest)</option>
               </select>
             </label>
             <div id="groqEnvBadge" class="env-badge hidden">✓ Groq API Key loaded from .env</div>
@@ -124,6 +124,11 @@
               </select>
             </label>
           </div>
+
+          <label class="toggle-chip" title="Filters out bass/drums and boosts human vocal frequencies (150Hz–4.2kHz) before AI transcription">
+            <input type="checkbox" id="vocalBoostToggle" checked />
+            <span>Vocal Boost (Recommended for Songs)</span>
+          </label>
 
           <div class="density-row">
             <div class="density-header">

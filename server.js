@@ -53,16 +53,32 @@ const GROQ_LANG_MAP = {
   chinese: 'zh'
 };
 
-function extractAudioMp3ForCloud(inputPath, outputPath) {
-  return execFileAsync('ffmpeg', [
-    '-y',
-    '-i', inputPath,
-    '-vn',
-    '-ar', '16000',
-    '-ac', '1',
-    '-b:a', '64k',
-    outputPath
-  ]);
+const VOCAL_BOOST_FILTER = 'highpass=f=150,lowpass=f=4200,equalizer=f=2400:t=q:w=1.4:g=4,dynaudnorm=f=150:g=15';
+
+function extractAudioMp3ForCloud(inputPath, outputPath, vocalBoost = true) {
+  const args = ['-y', '-i', inputPath, '-vn'];
+  if (vocalBoost) {
+    args.push('-af', VOCAL_BOOST_FILTER);
+  }
+  args.push('-ar', '16000', '-ac', '1', '-b:a', '64k', outputPath);
+  return execFileAsync('ffmpeg', args);
+}
+
+const HALLUCINATION_PATTERNS = [
+  /^thank(s| you)( so much| very much)?( for watching)?[.!]*$/i,
+  /^please subscribe[.!]*$/i,
+  /^subtitles? by .*$/i,
+  /^transcribed by .*$/i,
+  /^amara\.org$/i,
+  /^[♪♫•.\s]+$/
+];
+
+function isHallucinatedSegment(seg) {
+  const txt = (seg.text || '').trim();
+  if (!txt) return true;
+  if (typeof seg.no_speech_prob === 'number' && seg.no_speech_prob > 0.78) return true;
+  if (typeof seg.avg_logprob === 'number' && seg.avg_logprob < -1.35) return true;
+  return HALLUCINATION_PATTERNS.some(rx => rx.test(txt));
 }
 
 async function probeDurationSeconds(filePath) {
@@ -79,18 +95,24 @@ async function probeDurationSeconds(filePath) {
   }
 }
 
-async function transcribeWithGroq(mp3Path, { apiKey, model = 'whisper-large-v3-turbo', language = null }) {
+async function transcribeWithGroq(mp3Path, { apiKey, model = 'whisper-large-v3', language = null, prompt = '' }) {
   const fileBuffer = fs.readFileSync(mp3Path);
   const formData = new FormData();
   formData.append('file', new Blob([fileBuffer], { type: 'audio/mpeg' }), 'audio.mp3');
   formData.append('model', model);
   formData.append('response_format', 'verbose_json');
+  formData.append('temperature', '0');
   formData.append('timestamp_granularities[]', 'word');
   formData.append('timestamp_granularities[]', 'segment');
 
   if (language && language !== 'auto') {
     const iso = GROQ_LANG_MAP[language.toLowerCase()] || language.toLowerCase();
     formData.append('language', iso);
+  }
+
+  const cleanPrompt = (prompt || '').trim().slice(0, 750);
+  if (cleanPrompt) {
+    formData.append('prompt', cleanPrompt);
   }
 
   const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
@@ -107,15 +129,34 @@ async function transcribeWithGroq(mp3Path, { apiKey, model = 'whisper-large-v3-t
   }
 
   const data = await response.json();
+
+  // Identify bad/hallucinated instrumental segments so we can exclude ghost words
+  const badRanges = [];
+  if (Array.isArray(data.segments)) {
+    for (const seg of data.segments) {
+      if (isHallucinatedSegment(seg)) {
+        badRanges.push([Number(seg.start) || 0, Number(seg.end) || 0]);
+      }
+    }
+  }
+  const inBadRange = (start, end) => {
+    const mid = (start + end) / 2;
+    return badRanges.some(([bs, be]) => mid >= bs - 0.05 && mid <= be + 0.05);
+  };
+
   let chunks = [];
 
   if (Array.isArray(data.words) && data.words.length > 0) {
-    chunks = data.words.map(w => ({
-      text: (w.word || '').trim(),
-      timestamp: [Number(w.start) || 0, Number(w.end) || (Number(w.start) || 0) + 0.25]
-    })).filter(c => c.text.length > 0);
+    chunks = data.words
+      .map(w => {
+        const start = Number(w.start) || 0;
+        const end = Math.max(start + 0.08, Number(w.end) || start + 0.25);
+        return { text: (w.word || '').trim(), timestamp: [start, end] };
+      })
+      .filter(c => c.text.length > 0 && !inBadRange(c.timestamp[0], c.timestamp[1]));
   } else if (Array.isArray(data.segments) && data.segments.length > 0) {
     for (const seg of data.segments) {
+      if (isHallucinatedSegment(seg)) continue;
       const words = (seg.text || '').trim().split(/\s+/).filter(Boolean);
       if (words.length === 0) continue;
       const segStart = Number(seg.start) || 0;
@@ -180,16 +221,13 @@ async function getTranscriber(requestedModel = 'onnx-community/whisper-small_tim
   return transcriberPromise;
 }
 
-function extractAudioWithFfmpeg(inputPath, outputPath) {
-  return execFileAsync('ffmpeg', [
-    '-y',
-    '-i', inputPath,
-    '-vn',
-    '-acodec', 'pcm_s16le',
-    '-ar', '16000',
-    '-ac', '1',
-    outputPath
-  ]);
+function extractAudioWithFfmpeg(inputPath, outputPath, vocalBoost = true) {
+  const args = ['-y', '-i', inputPath, '-vn'];
+  if (vocalBoost) {
+    args.push('-af', VOCAL_BOOST_FILTER);
+  }
+  args.push('-acodec', 'pcm_s16le', '-ar', '16000', '-ac', '1', outputPath);
+  return execFileAsync('ffmpeg', args);
 }
 
 function readWavAsFloat32(wavPath) {
@@ -613,6 +651,7 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
   const engine = (req.body.engine || (process.env.GROQ_API_KEY ? 'groq' : 'local')).toLowerCase();
   const language = req.body.language && req.body.language !== 'auto' ? req.body.language : null;
   const knownLyrics = (req.body.knownLyrics || '').trim();
+  const vocalBoost = req.body.vocalBoost !== 'false';
   const maxChars = Math.max(10, Math.min(80, parseInt(req.body.maxChars, 10) || 36));
   const startedAt = Date.now();
 
@@ -626,23 +665,28 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
       if (!apiKey) {
         return res.status(400).json({ error: 'No Groq API key found. Add GROQ_API_KEY to .env or paste your key in the Studio.' });
       }
-      const groqModel = (req.body.groqModel || 'whisper-large-v3-turbo').trim();
+      const groqModel = (req.body.groqModel || 'whisper-large-v3').trim();
       modelUsed = `groq/${groqModel}`;
 
-      console.log(`[Audio] Compressing mono MP3 for Groq Cloud from ${req.file.originalname}...`);
-      await extractAudioMp3ForCloud(inputPath, mp3Path);
+      console.log(`[Audio] Compressing mono MP3 (vocalBoost=${vocalBoost}) from ${req.file.originalname}...`);
+      await extractAudioMp3ForCloud(inputPath, mp3Path, vocalBoost);
       const probedDur = await probeDurationSeconds(mp3Path);
 
       console.log(`[Groq] Transcribing with ${groqModel} (${language || 'auto'}) • Mode: ${knownLyrics ? 'Forced Lyrics Sync' : 'Auto-Transcribe'}...`);
-      const groqResult = await transcribeWithGroq(mp3Path, { apiKey, model: groqModel, language });
+      const groqResult = await transcribeWithGroq(mp3Path, {
+        apiKey,
+        model: groqModel,
+        language,
+        prompt: knownLyrics
+      });
       chunks = groqResult.chunks;
       totalDuration = groqResult.duration || probedDur;
     } else {
       const modelName = ensureTimestampedModel(req.body.model);
       modelUsed = modelName;
 
-      console.log(`[Audio] Extracting 16kHz mono WAV from ${req.file.originalname}...`);
-      await extractAudioWithFfmpeg(inputPath, wavPath);
+      console.log(`[Audio] Extracting 16kHz mono WAV (vocalBoost=${vocalBoost}) from ${req.file.originalname}...`);
+      await extractAudioWithFfmpeg(inputPath, wavPath, vocalBoost);
       const audioFloat32 = readWavAsFloat32(wavPath);
       totalDuration = audioFloat32.length / 16000;
 

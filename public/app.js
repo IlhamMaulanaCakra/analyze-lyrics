@@ -24,6 +24,7 @@ const groqModelSelect = document.getElementById('groqModelSelect');
 const groqEnvBadge = document.getElementById('groqEnvBadge');
 const groqKeyField = document.getElementById('groqKeyField');
 const groqApiKeyInput = document.getElementById('groqApiKeyInput');
+const vocalBoostToggle = document.getElementById('vocalBoostToggle');
 const languageSelect = document.getElementById('languageSelect');
 const modelSelect = document.getElementById('modelSelect');
 const densityRange = document.getElementById('densityRange');
@@ -548,6 +549,7 @@ async function runAnalysis(usePastedLyrics = false) {
   formData.append('engine', engine);
   formData.append('language', languageSelect.value);
   formData.append('maxChars', densityRange.value);
+  formData.append('vocalBoost', vocalBoostToggle.checked ? 'true' : 'false');
 
   if (engine === 'groq') {
     formData.append('groqModel', groqModelSelect.value);
