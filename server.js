@@ -53,7 +53,7 @@ const GROQ_LANG_MAP = {
   chinese: 'zh'
 };
 
-const VOCAL_BOOST_FILTER = 'highpass=f=150,lowpass=f=4200,equalizer=f=2400:t=q:w=1.4:g=4,dynaudnorm=f=150:g=15';
+const VOCAL_BOOST_FILTER = 'highpass=f=120,lowpass=f=7600,equalizer=f=3000:t=q:w=1.2:g=3,dynaudnorm=f=150:g=15';
 
 function extractAudioMp3ForCloud(inputPath, outputPath, vocalBoost = true) {
   const args = ['-y', '-i', inputPath, '-vn'];
@@ -86,8 +86,8 @@ function stripInlineCreditPrefix(words) {
     return words;
   }
 
-  // Strip leading credit keyword / punctuation / Vocaloid hallucination tokens
-  const creditTokenRe = /^(?:作|詞|曲|編|作詞|作曲|編曲|歌|ボーカル|字幕|音楽|・|／|\/|：|:|、|初|音|ミ|ク|初音|初音ミク|VOCALOID)$/i;
+  // Strip leading credit tokens whether split ("作 詞 ・") or combined ("作詞・作曲・編曲")
+  const creditTokenRe = /^(?:[作詞曲編歌・／/:：、\s]|ボーカル|字幕|音楽|初音ミク|初音|ミク|初|音|ミ|ク|VOCALOID)+$/i;
   let i = 0;
   while (i < words.length && creditTokenRe.test(words[i].word.trim())) {
     i++;
@@ -565,32 +565,18 @@ function fixWhisperIntroDrift(lines) {
       if (words.length === 0) return null;
     }
 
-    // 1. If the first word of a line is stretched across silence/intro (> 2.2s), pull its start forward
-    if (words[0].end - words[0].start > 2.2) {
-      words[0].start = Number(Math.max(0, words[0].end - 0.55).toFixed(2));
+    // 1. If the first word of a line is stretched across silence/intro (> 3.0s), pull its start forward
+    if (words[0].end - words[0].start > 3.0) {
+      words[0].start = Number(Math.max(0, words[0].end - 0.65).toFixed(2));
     }
 
-    // 2. If leading word(s) are stranded way before the rest of the sentence (gap > 2.2s), pull them forward
+    // 2. If leading word(s) are stranded way before the rest of the sentence (gap > 3.0s), pull them forward
     for (let i = words.length - 2; i >= 0; i--) {
       const gap = words[i + 1].start - words[i].end;
-      if (gap > 2.2 && (lineIdx === 0 || i === 0)) {
-        const dur = Math.min(0.55, Math.max(0.18, words[i].end - words[i].start));
+      if (gap > 3.0 && lineIdx === 0 && words[0].start < 1.0) {
+        const dur = Math.min(0.65, Math.max(0.2, words[i].end - words[i].start));
         words[i].end = Number(words[i + 1].start.toFixed(2));
         words[i].start = Number(Math.max(0, words[i].end - dur).toFixed(2));
-      }
-    }
-
-    // 3. If the entire first line still spans an unrealistically long intro (e.g. 0.0s -> 18.0s for 4 words),
-    //    anchor it to the tail where vocals actually finish.
-    const span = words[words.length - 1].end - words[0].start;
-    if (lineIdx === 0 && words[0].start < 1.5 && span > Math.max(5.5, words.length * 1.3)) {
-      const lineEnd = words[words.length - 1].end;
-      const targetDur = Math.min(lineEnd, Math.max(1.2, words.length * 0.42));
-      const newStart = Math.max(0, lineEnd - targetDur);
-      const step = targetDur / words.length;
-      for (let i = 0; i < words.length; i++) {
-        words[i].start = Number((newStart + i * step).toFixed(2));
-        words[i].end = Number((newStart + (i + 1) * step).toFixed(2));
       }
     }
 
