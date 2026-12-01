@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Karaoke LRC Studio — Auto-Timing & Forced Lyrics Sync</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo-dot"></span>
+      <h1>Karaoke LRC Studio</h1>
+      <span class="badge">YouTube-Style CC Karaoke • Auto-Timing & Sync</span>
+    </div>
+    <div class="controls-bar">
+      <label class="control-group">
+        <span>Language</span>
+        <select id="languageSelect">
+          <option value="auto">Auto-Detect</option>
+          <option value="english">English</option>
+          <option value="indonesian">Indonesian</option>
+          <option value="japanese">Japanese</option>
+          <option value="korean">Korean</option>
+          <option value="spanish">Spanish</option>
+          <option value="french">French</option>
+          <option value="mandarin">Chinese</option>
+        </select>
+      </label>
+
+      <label class="control-group">
+        <span>Whisper Model</span>
+        <select id="modelSelect">
+          <option value="onnx-community/whisper-tiny">Tiny (Fastest ~120MB)</option>
+          <option value="onnx-community/whisper-base">Base (Balanced ~200MB)</option>
+          <option value="onnx-community/whisper-small" selected>Small (Best Accuracy ~500MB)</option>
+        </select>
+      </label>
+
+      <label class="file-btn">
+        <input type="file" id="mediaInput" accept="audio/*,video/*" hidden />
+        <span>+ Load Audio / Video</span>
+      </label>
+
+      <button id="analyzeBtn" class="primary-btn" disabled>Auto-Time & Generate LRC</button>
+    </div>
+  </header>
+
+  <div id="statusBanner" class="status-banner hidden">
+    <div class="spinner" id="statusSpinner"></div>
+    <span id="statusText">Ready</span>
+  </div>
+
+  <main class="workspace">
+    <!-- Left Column: Video/Audio Stage + Live YouTube-Style CC Karaoke Overlay -->
+    <section class="stage-panel">
+      <div class="player-wrapper" id="playerWrapper">
+        <video id="mediaPlayer" controls playsinline></video>
+        <div id="audioPlaceholder" class="audio-placeholder">
+          <div class="wave-icon">♪</div>
+          <p id="loadedFileName">Load an audio or video file to begin</p>
+        </div>
+
+        <!-- YouTube-Style Live Karaoke CC Overlay -->
+        <div class="karaoke-overlay" id="karaokeOverlay">
+          <div class="karaoke-line active-line" id="karaokeActiveLine">
+            Your lyrics will appear here like YouTube CC with a live karaoke sweep
+          </div>
+          <div class="karaoke-line next-line" id="karaokeNextLine"></div>
+        </div>
+      </div>
+
+      <!-- Karaoke CC Appearance & Live Sync Controls -->
+      <div class="style-toolbar">
+        <div class="tool-item">
+          <label for="highlightColor">Sweep Color</label>
+          <input type="color" id="highlightColor" value="#00f5d4" />
+        </div>
+        <div class="tool-item">
+          <label for="baseColor">Base Text</label>
+          <input type="color" id="baseColor" value="#ffffff" />
+        </div>
+        <div class="tool-item">
+          <label for="ccBgOpacity">CC Box</label>
+          <input type="range" id="ccBgOpacity" min="0" max="1" step="0.05" value="0.78" title="YouTube CC background box opacity" />
+        </div>
+        <div class="tool-item">
+          <label for="fontSizeRange">Size</label>
+          <input type="range" id="fontSizeRange" min="18" max="48" value="28" />
+        </div>
+        <div class="tool-item">
+          <label for="offsetInput">Offset (s)</label>
+          <input type="number" id="offsetInput" step="0.05" value="0.00" title="Shift all lyrics earlier (-) or later (+)" />
+        </div>
+        <button id="toggleCcBtn" class="secondary-btn" title="Toggle CC overlay on/off like YouTube CC button">
+          CC: ON
+        </button>
+        <button id="setLineTimeBtn" class="secondary-btn" title="Snap selected line start to current playhead">
+          ⏱ Snap Line
+        </button>
+      </div>
+    </section>
+
+    <!-- Right Column: Paste Lyrics Sync + Visual Timing Editor + Raw LRC -->
+    <section class="editor-panel">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="pasteLyricsTab">1. Paste Lyrics (Optional)</button>
+        <button class="tab-btn" data-tab="visualEditor">2. Timing Editor</button>
+        <button class="tab-btn" data-tab="rawLrcEditor">3. Raw .LRC</button>
+        <div class="download-group">
+          <button id="downloadEnhancedBtn" class="download-btn" disabled title="Word-by-word <mm:ss.xx> karaoke LRC">
+            ⬇ Karaoke .LRC
+          </button>
+          <button id="downloadStandardBtn" class="secondary-btn" disabled title="Standard line-by-line [mm:ss.xx] LRC">
+            ⬇ Standard .LRC
+          </button>
+        </div>
+      </div>
+
+      <!-- Tab 1: Paste Known Lyrics for Forced Synchronization -->
+      <div id="pasteLyricsTab" class="tab-content active">
+        <div class="editor-hint">
+          <strong>Two ways to generate timing:</strong><br/>
+          • <strong>Leave blank:</strong> AI automatically transcribes the lyrics AND writes word-level timing.<br/>
+          • <strong>Paste lyrics below:</strong> AI keeps your exact spelling & line breaks, and synchronizes every word to the audio!
+        </div>
+        <textarea id="knownLyricsTextarea" placeholder="Paste your lyrics here (one line per caption row)&#10;&#10;Example:&#10;Is this the real life&#10;Is this just fantasy&#10;Caught in a landslide&#10;No escape from reality"></textarea>
+        <div class="tab-actions">
+          <button id="clearLyricsBtn" class="secondary-btn">Clear Text</button>
+          <button id="syncPastedBtn" class="primary-btn" disabled>Sync Pasted Lyrics to Audio</button>
+        </div>
+      </div>
+
+      <!-- Tab 2: Visual Line & Word Editor -->
+      <div id="visualEditor" class="tab-content">
+        <div class="editor-hint">
+          Click a row to jump video there • Edit text or start/end seconds • Live karaoke preview & .LRC update automatically.
+        </div>
+        <div id="linesContainer" class="lines-container">
+          <div class="empty-state">No timed lyrics yet. Load media and click <strong>Auto-Time & Generate LRC</strong> or <strong>Sync Pasted Lyrics</strong>.</div>
+        </div>
+        <button id="addLineBtn" class="secondary-btn full-width">+ Add New Lyric Line at Current Playhead</button>
+      </div>
+
+      <!-- Tab 3: Raw .LRC Text Editor -->
+      <div id="rawLrcEditor" class="tab-content">
+        <div class="editor-hint">
+          Edit Enhanced Karaoke <code>[mm:ss.xx]&lt;mm:ss.xx&gt;Word</code> or Standard <code>[mm:ss.xx]Line</code> tags directly.
+        </div>
+        <textarea id="rawLrcTextarea" spellcheck="false" placeholder="[00:12.34]<00:12.34>Sample <00:12.80>karaoke <00:13.25>lyrics..."></textarea>
+        <button id="applyRawLrcBtn" class="primary-btn">Apply Raw .LRC to Preview</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

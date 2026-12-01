@@ -1,0 +1,16 @@
+{
+  "name": "karaoke-lrc-maker",
+  "version": "1.1.0",
+  "description": "Local AI-powered LRC lyrics maker with known-lyrics forced alignment and word-level karaoke sweep preview",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^3.4.0",
+    "express": "^4.21.2",
+    "multer": "^1.4.5-lts.1",
+    "wavefile": "^11.0.0"
+  }
+}
