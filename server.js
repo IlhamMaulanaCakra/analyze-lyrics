@@ -171,8 +171,51 @@ async function transcribeWithGroq(mp3Path, { apiKey, model = 'whisper-large-v3',
     }
   }
 
+  // Build natural sentence lines directly from Groq Whisper segments + word timestamps
+  const validSegments = Array.isArray(data.segments)
+    ? data.segments.filter(seg => !isHallucinatedSegment(seg))
+    : [];
+
+  const segmentLines = [];
+  if (validSegments.length > 0) {
+    const allWords = chunks.map(c => ({
+      word: c.text,
+      start: Number(c.timestamp[0].toFixed(2)),
+      end: Number(c.timestamp[1].toFixed(2))
+    }));
+
+    for (const seg of validSegments) {
+      const segStart = Number(seg.start) || 0;
+      const segEnd = Math.max(segStart + 0.15, Number(seg.end) || segStart + 1);
+      const segWords = allWords.filter(w => {
+        const mid = (w.start + w.end) / 2;
+        return mid >= segStart - 0.08 && mid <= segEnd + 0.08;
+      });
+
+      if (segWords.length > 0) {
+        segmentLines.push({
+          start: segWords[0].start,
+          end: segWords[segWords.length - 1].end,
+          words: segWords
+        });
+      } else {
+        const rawWords = (seg.text || '').trim().split(/\s+/).filter(Boolean);
+        if (rawWords.length > 0) {
+          const step = (segEnd - segStart) / rawWords.length;
+          const words = rawWords.map((word, idx) => ({
+            word,
+            start: Number((segStart + idx * step).toFixed(2)),
+            end: Number((segStart + (idx + 1) * step).toFixed(2))
+          }));
+          segmentLines.push({ start: words[0].start, end: words[words.length - 1].end, words });
+        }
+      }
+    }
+  }
+
   return {
     chunks,
+    segmentLines,
     duration: Number(data.duration) || 0
   };
 }
@@ -437,12 +480,11 @@ function alignKnownLyricsToWhisper(knownLyricsText, whisperChunks, totalAudioDur
   return lines;
 }
 
-function groupWordsIntoLines(chunks, maxChars = 36, pauseThreshold = 1.0) {
+function groupWordsIntoLines(chunks, pauseThreshold = 1.0) {
   if (!chunks || chunks.length === 0) return [];
 
   const lines = [];
   let currentWords = [];
-  let currentLength = 0;
 
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i];
@@ -456,17 +498,13 @@ function groupWordsIntoLines(chunks, maxChars = 36, pauseThreshold = 1.0) {
     const gap = prevWord ? start - prevWord.end : 0;
     const endsWithSentencePunct = prevWord && /[.!?。！？]$/.test(prevWord.word);
 
-    if (
-      currentWords.length > 0 &&
-      (gap > pauseThreshold || currentLength + wordText.length > maxChars || endsWithSentencePunct)
-    ) {
+    if (currentWords.length > 0 && (gap > pauseThreshold || endsWithSentencePunct)) {
       lines.push({
         start: currentWords[0].start,
         end: currentWords[currentWords.length - 1].end,
         words: currentWords
       });
       currentWords = [];
-      currentLength = 0;
     }
 
     currentWords.push({
@@ -474,7 +512,6 @@ function groupWordsIntoLines(chunks, maxChars = 36, pauseThreshold = 1.0) {
       start: Number(start.toFixed(2)),
       end: Number(Math.max(end, start + 0.08).toFixed(2))
     });
-    currentLength += wordText.length + 1;
   }
 
   if (currentWords.length > 0) {
@@ -652,11 +689,11 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
   const language = req.body.language && req.body.language !== 'auto' ? req.body.language : null;
   const knownLyrics = (req.body.knownLyrics || '').trim();
   const vocalBoost = req.body.vocalBoost !== 'false';
-  const maxChars = Math.max(10, Math.min(80, parseInt(req.body.maxChars, 10) || 36));
   const startedAt = Date.now();
 
   try {
     let chunks = [];
+    let segmentLines = [];
     let totalDuration = 0;
     let modelUsed = '';
 
@@ -680,6 +717,7 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
         prompt: knownLyrics
       });
       chunks = groqResult.chunks;
+      segmentLines = groqResult.segmentLines || [];
       totalDuration = groqResult.duration || probedDur;
     } else {
       const modelName = ensureTimestampedModel(req.body.model);
@@ -708,7 +746,7 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
 
     const lines = knownLyrics
       ? alignKnownLyricsToWhisper(knownLyrics, chunks, totalDuration)
-      : groupWordsIntoLines(chunks, maxChars);
+      : (segmentLines.length > 0 ? segmentLines : groupWordsIntoLines(chunks));
 
     const elapsedSec = Number(((Date.now() - startedAt) / 1000).toFixed(2));
     console.log(`[Done] Generated ${lines.length} lines via ${modelUsed} in ${elapsedSec}s.`);

@@ -27,8 +27,6 @@ const groqApiKeyInput = document.getElementById('groqApiKeyInput');
 const vocalBoostToggle = document.getElementById('vocalBoostToggle');
 const languageSelect = document.getElementById('languageSelect');
 const modelSelect = document.getElementById('modelSelect');
-const densityRange = document.getElementById('densityRange');
-const densityVal = document.getElementById('densityVal');
 const analyzeBtn = document.getElementById('analyzeBtn');
 const syncPastedBtn = document.getElementById('syncPastedBtn');
 const clearLyricsBtn = document.getElementById('clearLyricsBtn');
@@ -36,7 +34,6 @@ const knownLyricsTextarea = document.getElementById('knownLyricsTextarea');
 const lineCountBadge = document.getElementById('lineCountBadge');
 const linesContainer = document.getElementById('linesContainer');
 const addLineBtn = document.getElementById('addLineBtn');
-const rewrapBtn = document.getElementById('rewrapBtn');
 const clearAllLinesBtn = document.getElementById('clearAllLinesBtn');
 const rawLrcTextarea = document.getElementById('rawLrcTextarea');
 const applyRawLrcBtn = document.getElementById('applyRawLrcBtn');
@@ -520,10 +517,6 @@ fetch('/api/health')
   })
   .catch(() => updateEngineUI());
 
-densityRange.addEventListener('input', () => {
-  densityVal.textContent = densityRange.value;
-});
-
 knownLyricsTextarea.addEventListener('input', updateActionButtonsState);
 clearLyricsBtn.addEventListener('click', () => {
   knownLyricsTextarea.value = '';
@@ -548,7 +541,6 @@ async function runAnalysis(usePastedLyrics = false) {
   formData.append('media', currentFile);
   formData.append('engine', engine);
   formData.append('language', languageSelect.value);
-  formData.append('maxChars', densityRange.value);
   formData.append('vocalBoost', vocalBoostToggle.checked ? 'true' : 'false');
 
   if (engine === 'groq') {
@@ -588,35 +580,6 @@ async function runAnalysis(usePastedLyrics = false) {
 
 analyzeBtn.addEventListener('click', () => runAnalysis(false));
 syncPastedBtn.addEventListener('click', () => runAnalysis(true));
-
-// Client-side Re-wrap using Chars-per-line slider (Kapwing density control)
-rewrapBtn.addEventListener('click', () => {
-  if (lyricLines.length === 0) return;
-  const maxChars = parseInt(densityRange.value, 10) || 32;
-  const allWords = lyricLines.flatMap(l => l.words);
-  const newLines = [];
-  let cur = [];
-  let len = 0;
-
-  for (const w of allWords) {
-    const prev = cur[cur.length - 1];
-    const gap = prev ? w.start - prev.end : 0;
-    if (cur.length > 0 && (len + w.word.length > maxChars || gap > 1.0)) {
-      newLines.push({ start: cur[0].start, end: cur[cur.length - 1].end, words: cur });
-      cur = [];
-      len = 0;
-    }
-    cur.push(w);
-    len += w.word.length + 1;
-  }
-  if (cur.length > 0) {
-    newLines.push({ start: cur[0].start, end: cur[cur.length - 1].end, words: cur });
-  }
-  lyricLines = newLines;
-  renderedActiveLineIdx = -2;
-  refreshAllEditors();
-  showStatus(`Re-wrapped into ${lyricLines.length} lines (${maxChars} chars max)`, false);
-});
 
 clearAllLinesBtn.addEventListener('click', () => {
   lyricLines = [];
