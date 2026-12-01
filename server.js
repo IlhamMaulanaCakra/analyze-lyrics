@@ -525,6 +525,52 @@ function groupWordsIntoLines(chunks, pauseThreshold = 1.0) {
   return lines;
 }
 
+// Fix Whisper's classic music bug where the first word/line is anchored to 0.00s
+// across an instrumental intro even though singing starts much later.
+function fixWhisperIntroDrift(lines) {
+  if (!Array.isArray(lines) || lines.length === 0) return lines;
+
+  return lines.map((line, lineIdx) => {
+    if (!line.words || line.words.length === 0) return line;
+    const words = line.words.map(w => ({ ...w }));
+
+    // 1. If the first word of a line is stretched across silence/intro (> 2.2s), pull its start forward
+    if (words[0].end - words[0].start > 2.2) {
+      words[0].start = Number(Math.max(0, words[0].end - 0.55).toFixed(2));
+    }
+
+    // 2. If leading word(s) are stranded way before the rest of the sentence (gap > 2.2s), pull them forward
+    for (let i = words.length - 2; i >= 0; i--) {
+      const gap = words[i + 1].start - words[i].end;
+      if (gap > 2.2 && (lineIdx === 0 || i === 0)) {
+        const dur = Math.min(0.55, Math.max(0.18, words[i].end - words[i].start));
+        words[i].end = Number(words[i + 1].start.toFixed(2));
+        words[i].start = Number(Math.max(0, words[i].end - dur).toFixed(2));
+      }
+    }
+
+    // 3. If the entire first line still spans an unrealistically long intro (e.g. 0.0s -> 18.0s for 4 words),
+    //    anchor it to the tail where vocals actually finish.
+    const span = words[words.length - 1].end - words[0].start;
+    if (lineIdx === 0 && words[0].start < 1.5 && span > Math.max(5.5, words.length * 1.3)) {
+      const lineEnd = words[words.length - 1].end;
+      const targetDur = Math.min(lineEnd, Math.max(1.2, words.length * 0.42));
+      const newStart = Math.max(0, lineEnd - targetDur);
+      const step = targetDur / words.length;
+      for (let i = 0; i < words.length; i++) {
+        words[i].start = Number((newStart + i * step).toFixed(2));
+        words[i].end = Number((newStart + (i + 1) * step).toFixed(2));
+      }
+    }
+
+    return {
+      start: words[0].start,
+      end: words[words.length - 1].end,
+      words
+    };
+  });
+}
+
 function buildEnhancedLrc(lines, metadata = {}) {
   const header = [];
   if (metadata.title) header.push(`[ti:${metadata.title}]`);
@@ -744,9 +790,10 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
       chunks = result.chunks || [];
     }
 
-    const lines = knownLyrics
+    const rawLines = knownLyrics
       ? alignKnownLyricsToWhisper(knownLyrics, chunks, totalDuration)
       : (segmentLines.length > 0 ? segmentLines : groupWordsIntoLines(chunks));
+    const lines = fixWhisperIntroDrift(rawLines);
 
     const elapsedSec = Number(((Date.now() - startedAt) / 1000).toFixed(2));
     console.log(`[Done] Generated ${lines.length} lines via ${modelUsed} in ${elapsedSec}s.`);
