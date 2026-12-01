@@ -3,155 +3,428 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Karaoke LRC Studio — Auto-Timing & Forced Lyrics Sync</title>
+  <title>LyricFlow Studio — Kapwing-Style Auto Subtitles & Karaoke Editor</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="logo-dot"></span>
-      <h1>Karaoke LRC Studio</h1>
-      <span class="badge">YouTube-Style CC Karaoke • Auto-Timing & Sync</span>
+  <!-- Top Studio Bar (Kapwing-style) -->
+  <header class="studio-topbar">
+    <div class="topbar-left">
+      <div class="brand-mark">
+        <span class="brand-icon">▶</span>
+        <span class="brand-name">LyricFlow</span>
+      </div>
+      <input type="text" id="projectTitleInput" class="project-title-input" value="Untitled Project" title="Edit project title" />
     </div>
-    <div class="controls-bar">
-      <label class="control-group">
-        <span>Language</span>
-        <select id="languageSelect">
-          <option value="auto">Auto-Detect</option>
-          <option value="english">English</option>
-          <option value="indonesian">Indonesian</option>
-          <option value="japanese">Japanese</option>
-          <option value="korean">Korean</option>
-          <option value="spanish">Spanish</option>
-          <option value="french">French</option>
-          <option value="mandarin">Chinese</option>
-        </select>
-      </label>
 
-      <label class="control-group">
-        <span>Whisper Model</span>
-        <select id="modelSelect">
-          <option value="onnx-community/whisper-tiny">Tiny (Fastest ~120MB)</option>
-          <option value="onnx-community/whisper-base">Base (Balanced ~200MB)</option>
-          <option value="onnx-community/whisper-small" selected>Small (Best Accuracy ~500MB)</option>
-        </select>
-      </label>
+    <div class="topbar-center">
+      <div class="aspect-group" title="Canvas Aspect Ratio">
+        <button class="aspect-btn active" data-aspect="16:9">16:9</button>
+        <button class="aspect-btn" data-aspect="9:16">9:16</button>
+        <button class="aspect-btn" data-aspect="1:1">1:1</button>
+        <button class="aspect-btn" data-aspect="4:5">4:5</button>
+      </div>
+      <button id="safeZoneBtn" class="ghost-btn" title="Toggle TikTok / Reels / Shorts Safe Zones">
+        Safe Zones
+      </button>
+      <div id="statusPill" class="status-pill hidden">
+        <span id="statusSpinner" class="mini-spinner"></span>
+        <span id="statusText">Ready</span>
+      </div>
+    </div>
 
-      <label class="file-btn">
+    <div class="topbar-right">
+      <label class="secondary-btn upload-top-btn">
         <input type="file" id="mediaInput" accept="audio/*,video/*" hidden />
-        <span>+ Load Audio / Video</span>
+        <span>+ Upload Media</span>
       </label>
-
-      <button id="analyzeBtn" class="primary-btn" disabled>Auto-Time & Generate LRC</button>
+      <button id="openExportBtn" class="export-cta-btn">
+        Export Project
+      </button>
     </div>
   </header>
 
-  <div id="statusBanner" class="status-banner hidden">
-    <div class="spinner" id="statusSpinner"></div>
-    <span id="statusText">Ready</span>
+  <!-- Main 3-Column Studio Workspace -->
+  <div class="studio-body">
+    <!-- Far Left Icon Rail -->
+    <nav class="tool-rail">
+      <button class="rail-btn active" data-panel="subtitlesPanel" title="Auto Subtitles & Transcript">
+        <span class="rail-icon">CC</span>
+        <span class="rail-label">Subtitles</span>
+      </button>
+      <button class="rail-btn" data-panel="syncLyricsPanel" title="Paste & Force-Sync Lyrics">
+        <span class="rail-icon">♪</span>
+        <span class="rail-label">Sync Lyrics</span>
+      </button>
+      <button class="rail-btn" data-panel="mediaPanel" title="Project Media">
+        <span class="rail-icon">⊞</span>
+        <span class="rail-label">Media</span>
+      </button>
+      <button class="rail-btn" data-panel="rawLrcPanel" title="Raw LRC / SRT Editor">
+        <span class="rail-icon">&lt;/&gt;</span>
+        <span class="rail-label">Raw LRC</span>
+      </button>
+    </nav>
+
+    <!-- Left Sidebar Drawer -->
+    <aside class="left-drawer">
+      <!-- Panel 1: Subtitles / Auto-Transcribe & Transcript Editor -->
+      <div id="subtitlesPanel" class="drawer-panel active">
+        <div class="panel-header">
+          <h2>Subtitles</h2>
+          <span class="pill-badge" id="lineCountBadge">0 lines</span>
+        </div>
+
+        <div class="auto-gen-card">
+          <div class="card-row">
+            <label class="field-label">
+              <span>Language</span>
+              <select id="languageSelect">
+                <option value="auto">Auto-Detect</option>
+                <option value="english">English</option>
+                <option value="indonesian">Indonesian</option>
+                <option value="japanese">Japanese</option>
+                <option value="korean">Korean</option>
+                <option value="spanish">Spanish</option>
+                <option value="french">French</option>
+                <option value="mandarin">Chinese</option>
+              </select>
+            </label>
+            <label class="field-label">
+              <span>Whisper Model</span>
+              <select id="modelSelect">
+                <option value="onnx-community/whisper-tiny_timestamped">Tiny (Fast ~120MB)</option>
+                <option value="onnx-community/whisper-base_timestamped">Base (Balanced ~200MB)</option>
+                <option value="onnx-community/whisper-small_timestamped" selected>Small (Best ~500MB)</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="density-row">
+            <div class="density-header">
+              <span>Chars per line</span>
+              <strong id="densityVal">32</strong>
+            </div>
+            <input type="range" id="densityRange" min="12" max="60" value="32" />
+          </div>
+
+          <button id="analyzeBtn" class="primary-btn full-width" disabled>
+            ✦ Auto-Generate Subtitles
+          </button>
+        </div>
+
+        <div class="transcript-toolbar">
+          <button id="addLineBtn" class="ghost-btn small">+ Add Line</button>
+          <button id="rewrapBtn" class="ghost-btn small" title="Re-wrap words using Chars per line slider">Re-wrap</button>
+          <button id="clearAllLinesBtn" class="ghost-btn small danger-text" title="Clear all subtitles">Clear</button>
+        </div>
+
+        <div id="linesContainer" class="lines-container">
+          <div class="empty-state">
+            <p>No subtitles yet.</p>
+            <span>Upload an audio or video file, then click <strong>Auto-Generate Subtitles</strong> or paste lyrics in <strong>Sync Lyrics</strong>.</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Panel 2: Paste Known Lyrics for Forced Alignment -->
+      <div id="syncLyricsPanel" class="drawer-panel">
+        <div class="panel-header">
+          <h2>Forced Lyrics Sync</h2>
+        </div>
+        <div class="helper-box">
+          Paste your exact lyrics below (one caption line per row). Whisper will keep your exact spelling &amp; line breaks while syncing every word to the audio!
+        </div>
+        <textarea id="knownLyricsTextarea" class="lyrics-textarea" placeholder="Paste lyrics here (one line per row)...&#10;&#10;Is this the real life&#10;Is this just fantasy&#10;Caught in a landslide&#10;No escape from reality"></textarea>
+        <div class="panel-actions">
+          <button id="clearLyricsBtn" class="secondary-btn">Clear</button>
+          <button id="syncPastedBtn" class="primary-btn" disabled>✦ Sync Pasted Lyrics</button>
+        </div>
+      </div>
+
+      <!-- Panel 3: Media Dropzone & Info -->
+      <div id="mediaPanel" class="drawer-panel">
+        <div class="panel-header">
+          <h2>Project Media</h2>
+        </div>
+        <div id="mediaDropzone" class="dropzone">
+          <div class="dropzone-icon">↑</div>
+          <p><strong>Click or drop</strong> audio / video here</p>
+          <span>MP4, MOV, WebM, MP3, WAV, M4A</span>
+        </div>
+        <div id="mediaMetaCard" class="media-meta-card hidden">
+          <div class="meta-row"><span>File</span><strong id="metaFileName">—</strong></div>
+          <div class="meta-row"><span>Type</span><strong id="metaFileType">—</strong></div>
+          <div class="meta-row"><span>Size</span><strong id="metaFileSize">—</strong></div>
+          <div class="meta-row"><span>Duration</span><strong id="metaFileDuration">—</strong></div>
+        </div>
+      </div>
+
+      <!-- Panel 4: Raw LRC Editor -->
+      <div id="rawLrcPanel" class="drawer-panel">
+        <div class="panel-header">
+          <h2>Raw .LRC Editor</h2>
+        </div>
+        <div class="helper-box">
+          Edit Enhanced Karaoke <code>[mm:ss.xx]&lt;mm:ss.xx&gt;Word</code> or Standard <code>[mm:ss.xx]Line</code> timestamps directly.
+        </div>
+        <textarea id="rawLrcTextarea" class="raw-lrc-textarea" spellcheck="false" placeholder="[00:12.34]<00:12.34>Sample <00:12.80>karaoke <00:13.25>lyrics..."></textarea>
+        <button id="applyRawLrcBtn" class="primary-btn full-width">Apply Raw .LRC to Studio</button>
+      </div>
+    </aside>
+
+    <!-- Center Canvas Preview Stage -->
+    <main class="canvas-stage">
+      <div class="canvas-viewport">
+        <div id="canvasFrame" class="canvas-frame aspect-16-9">
+          <video id="mediaPlayer" playsinline></video>
+
+          <div id="audioPlaceholder" class="audio-placeholder">
+            <div class="audio-disc">♪</div>
+            <p id="loadedFileName">Drop or upload an audio / video file to start</p>
+            <button id="canvasUploadBtn" class="primary-btn">+ Choose Media File</button>
+          </div>
+
+          <!-- Platform Safe Zone Guide -->
+          <div id="safeZoneOverlay" class="safe-zone-overlay hidden">
+            <div class="safe-zone-box">
+              <span>Safe Zone (TikTok / Reels / Shorts)</span>
+            </div>
+          </div>
+
+          <!-- Draggable Kapwing-style Live Subtitle / Karaoke Overlay -->
+          <div id="karaokeOverlay" class="karaoke-overlay anim-sweep" title="Drag to reposition subtitles">
+            <div class="karaoke-line active-line" id="karaokeActiveLine">
+              Your styled karaoke captions appear here
+            </div>
+            <div class="karaoke-line next-line" id="karaokeNextLine"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Studio Transport Controls -->
+      <div class="transport-bar">
+        <div class="transport-left">
+          <button id="toggleCcBtn" class="ghost-btn small active-toggle">CC: ON</button>
+          <select id="speedSelect" class="mini-select" title="Playback Speed">
+            <option value="0.5">0.5x</option>
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
+          </select>
+        </div>
+
+        <div class="transport-center">
+          <button id="skipBackBtn" class="icon-btn" title="Back 5s">↺ 5s</button>
+          <button id="playPauseBtn" class="play-btn" title="Play / Pause (Space)">▶</button>
+          <button id="skipFwdBtn" class="icon-btn" title="Forward 5s">5s ↻</button>
+          <span class="timecode-display">
+            <span id="currentTimeLabel">00:00.00</span>
+            <span class="time-sep">/</span>
+            <span id="durationLabel">00:00.00</span>
+          </span>
+        </div>
+
+        <div class="transport-right">
+          <span class="vol-icon">🔊</span>
+          <input type="range" id="volumeRange" min="0" max="1" step="0.05" value="1" class="vol-slider" />
+        </div>
+      </div>
+    </main>
+
+    <!-- Right Inspector Panel (Presets, Animation, Typography, Colors) -->
+    <aside class="right-inspector">
+      <div class="panel-header">
+        <h2>Style &amp; Animation</h2>
+      </div>
+
+      <div class="inspector-scroll">
+        <!-- Presets Grid -->
+        <section class="inspector-section">
+          <h3>Presets</h3>
+          <div class="preset-grid" id="presetGrid">
+            <button class="preset-card active" data-preset="karaoke-sweep">
+              <span class="preset-preview p-sweep">Karaoke</span>
+              <span class="preset-name">Karaoke Sweep</span>
+            </button>
+            <button class="preset-card" data-preset="hormozi-pop">
+              <span class="preset-preview p-hormozi">BOLD POP</span>
+              <span class="preset-name">Hormozi Pop</span>
+            </button>
+            <button class="preset-card" data-preset="tiktok-box">
+              <span class="preset-preview p-tiktok">TikTok</span>
+              <span class="preset-name">TikTok Box</span>
+            </button>
+            <button class="preset-card" data-preset="neon-glow">
+              <span class="preset-preview p-neon">NEON</span>
+              <span class="preset-name">Neon Glow</span>
+            </button>
+            <button class="preset-card" data-preset="netflix">
+              <span class="preset-preview p-netflix">Cinema</span>
+              <span class="preset-name">Netflix CC</span>
+            </button>
+            <button class="preset-card" data-preset="minimal">
+              <span class="preset-preview p-minimal">Clean</span>
+              <span class="preset-name">Minimalist</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Animation Style -->
+        <section class="inspector-section">
+          <h3>Word Animation</h3>
+          <select id="animationSelect" class="full-select">
+            <option value="sweep" selected>Karaoke Color Sweep</option>
+            <option value="pop">Active Word Pop (Scale + Color)</option>
+            <option value="box">Active Word Highlight Box</option>
+            <option value="typewriter">Typewriter Reveal</option>
+            <option value="none">None (Standard Subtitle)</option>
+          </select>
+        </section>
+
+        <!-- Typography -->
+        <section class="inspector-section">
+          <h3>Typography</h3>
+          <select id="fontFamilySelect" class="full-select">
+            <option value="'Inter', 'Segoe UI', sans-serif">Inter / Modern Sans</option>
+            <option value="'Impact', 'Arial Black', sans-serif">Impact / Heavy Bold</option>
+            <option value="'Trebuchet MS', sans-serif">Trebuchet Rounded</option>
+            <option value="Georgia, serif">Georgia Serif</option>
+            <option value="'Courier New', monospace">Courier Mono</option>
+          </select>
+
+          <div class="slider-row">
+            <label for="fontSizeRange">Size</label>
+            <input type="range" id="fontSizeRange" min="16" max="56" value="28" />
+            <span id="fontSizeVal">28px</span>
+          </div>
+
+          <div class="toggle-pills">
+            <label class="toggle-chip"><input type="checkbox" id="boldToggle" checked /> Bold</label>
+            <label class="toggle-chip"><input type="checkbox" id="uppercaseToggle" /> UPPERCASE</label>
+            <label class="toggle-chip"><input type="checkbox" id="nextLineToggle" checked /> Next Line</label>
+          </div>
+        </section>
+
+        <!-- Colors & Background -->
+        <section class="inspector-section">
+          <h3>Colors &amp; Background</h3>
+          <div class="color-grid">
+            <label class="color-item">
+              <span>Active Word</span>
+              <input type="color" id="highlightColor" value="#00f5d4" />
+            </label>
+            <label class="color-item">
+              <span>Base Text</span>
+              <input type="color" id="baseColor" value="#ffffff" />
+            </label>
+            <label class="color-item">
+              <span>Outline</span>
+              <input type="color" id="outlineColor" value="#000000" />
+            </label>
+            <label class="color-item">
+              <span>Box Fill</span>
+              <input type="color" id="bgColor" value="#000000" />
+            </label>
+          </div>
+
+          <div class="slider-row">
+            <label for="ccBgOpacity">Box Opacity</label>
+            <input type="range" id="ccBgOpacity" min="0" max="1" step="0.05" value="0.72" />
+            <span id="ccBgOpacityVal">72%</span>
+          </div>
+          <div class="slider-row">
+            <label for="outlineWidthRange">Outline</label>
+            <input type="range" id="outlineWidthRange" min="0" max="6" step="0.5" value="2" />
+            <span id="outlineWidthVal">2px</span>
+          </div>
+        </section>
+
+        <!-- Position & Timing Offset -->
+        <section class="inspector-section">
+          <h3>Position &amp; Global Sync</h3>
+          <div class="slider-row">
+            <label for="posYRange">Vertical Y</label>
+            <input type="range" id="posYRange" min="10" max="92" value="82" />
+            <span id="posYVal">82%</span>
+          </div>
+          <div class="offset-row">
+            <label for="offsetInput">Global Offset (s)</label>
+            <input type="number" id="offsetInput" step="0.05" value="0.00" />
+          </div>
+        </section>
+      </div>
+    </aside>
   </div>
 
-  <main class="workspace">
-    <!-- Left Column: Video/Audio Stage + Live YouTube-Style CC Karaoke Overlay -->
-    <section class="stage-panel">
-      <div class="player-wrapper" id="playerWrapper">
-        <video id="mediaPlayer" controls playsinline></video>
-        <div id="audioPlaceholder" class="audio-placeholder">
-          <div class="wave-icon">♪</div>
-          <p id="loadedFileName">Load an audio or video file to begin</p>
-        </div>
+  <!-- Bottom Multitrack Timeline (Kapwing-style) -->
+  <section class="timeline-dock">
+    <div class="timeline-toolbar">
+      <div class="timeline-tools-left">
+        <button id="setLineTimeBtn" class="ghost-btn small" title="Snap selected line start to playhead">⏱ Snap Selected</button>
+        <button id="splitAtPlayheadBtn" class="ghost-btn small" title="Split selected subtitle at playhead">✂ Split</button>
+        <button id="mergeNextBtn" class="ghost-btn small" title="Merge selected subtitle with next">⫴ Merge Next</button>
+      </div>
+      <div class="timeline-tools-right">
+        <span class="zoom-label">Zoom</span>
+        <input type="range" id="timelineZoom" min="1" max="8" step="0.5" value="2" />
+      </div>
+    </div>
 
-        <!-- YouTube-Style Live Karaoke CC Overlay -->
-        <div class="karaoke-overlay" id="karaokeOverlay">
-          <div class="karaoke-line active-line" id="karaokeActiveLine">
-            Your lyrics will appear here like YouTube CC with a live karaoke sweep
+    <div class="timeline-body">
+      <div class="track-labels">
+        <div class="ruler-corner">Time</div>
+        <div class="track-label">CC Subtitles</div>
+        <div class="track-label">♪ Waveform</div>
+      </div>
+
+      <div id="timelineScroll" class="timeline-scroll">
+        <div id="timelineContent" class="timeline-content">
+          <canvas id="timelineRuler" class="timeline-ruler" height="26"></canvas>
+          <div id="subtitleTrack" class="subtitle-track"></div>
+          <div class="waveform-track">
+            <canvas id="waveformCanvas" height="44"></canvas>
           </div>
-          <div class="karaoke-line next-line" id="karaokeNextLine"></div>
+          <div id="timelinePlayhead" class="timeline-playhead"></div>
         </div>
       </div>
+    </div>
+  </section>
 
-      <!-- Karaoke CC Appearance & Live Sync Controls -->
-      <div class="style-toolbar">
-        <div class="tool-item">
-          <label for="highlightColor">Sweep Color</label>
-          <input type="color" id="highlightColor" value="#00f5d4" />
-        </div>
-        <div class="tool-item">
-          <label for="baseColor">Base Text</label>
-          <input type="color" id="baseColor" value="#ffffff" />
-        </div>
-        <div class="tool-item">
-          <label for="ccBgOpacity">CC Box</label>
-          <input type="range" id="ccBgOpacity" min="0" max="1" step="0.05" value="0.78" title="YouTube CC background box opacity" />
-        </div>
-        <div class="tool-item">
-          <label for="fontSizeRange">Size</label>
-          <input type="range" id="fontSizeRange" min="18" max="48" value="28" />
-        </div>
-        <div class="tool-item">
-          <label for="offsetInput">Offset (s)</label>
-          <input type="number" id="offsetInput" step="0.05" value="0.00" title="Shift all lyrics earlier (-) or later (+)" />
-        </div>
-        <button id="toggleCcBtn" class="secondary-btn" title="Toggle CC overlay on/off like YouTube CC button">
-          CC: ON
-        </button>
-        <button id="setLineTimeBtn" class="secondary-btn" title="Snap selected line start to current playhead">
-          ⏱ Snap Line
-        </button>
+  <!-- Kapwing-style Export Project Modal -->
+  <div id="exportModal" class="modal-backdrop hidden">
+    <div class="export-modal">
+      <div class="modal-header">
+        <h2>Export Project</h2>
+        <button id="closeExportBtn" class="icon-btn">✕</button>
       </div>
-    </section>
 
-    <!-- Right Column: Paste Lyrics Sync + Visual Timing Editor + Raw LRC -->
-    <section class="editor-panel">
-      <div class="tabs">
-        <button class="tab-btn active" data-tab="pasteLyricsTab">1. Paste Lyrics (Optional)</button>
-        <button class="tab-btn" data-tab="visualEditor">2. Timing Editor</button>
-        <button class="tab-btn" data-tab="rawLrcEditor">3. Raw .LRC</button>
-        <div class="download-group">
-          <button id="downloadEnhancedBtn" class="download-btn" disabled title="Word-by-word <mm:ss.xx> karaoke LRC">
-            ⬇ Karaoke .LRC
-          </button>
-          <button id="downloadStandardBtn" class="secondary-btn" disabled title="Standard line-by-line [mm:ss.xx] LRC">
-            ⬇ Standard .LRC
+      <div class="modal-body">
+        <div class="export-section">
+          <h3>Render Video (Burned-In Captions)</h3>
+          <p class="export-desc">Uses your local FFmpeg to render an MP4 with your selected aspect ratio, colors, font, and karaoke timing permanently burned in.</p>
+          <button id="exportMp4Btn" class="export-cta-btn full-width">
+            ⬇ Export Burned-In MP4 Video
           </button>
         </div>
-      </div>
 
-      <!-- Tab 1: Paste Known Lyrics for Forced Synchronization -->
-      <div id="pasteLyricsTab" class="tab-content active">
-        <div class="editor-hint">
-          <strong>Two ways to generate timing:</strong><br/>
-          • <strong>Leave blank:</strong> AI automatically transcribes the lyrics AND writes word-level timing.<br/>
-          • <strong>Paste lyrics below:</strong> AI keeps your exact spelling & line breaks, and synchronizes every word to the audio!
-        </div>
-        <textarea id="knownLyricsTextarea" placeholder="Paste your lyrics here (one line per caption row)&#10;&#10;Example:&#10;Is this the real life&#10;Is this just fantasy&#10;Caught in a landslide&#10;No escape from reality"></textarea>
-        <div class="tab-actions">
-          <button id="clearLyricsBtn" class="secondary-btn">Clear Text</button>
-          <button id="syncPastedBtn" class="primary-btn" disabled>Sync Pasted Lyrics to Audio</button>
-        </div>
-      </div>
+        <div class="export-divider"></div>
 
-      <!-- Tab 2: Visual Line & Word Editor -->
-      <div id="visualEditor" class="tab-content">
-        <div class="editor-hint">
-          Click a row to jump video there • Edit text or start/end seconds • Live karaoke preview & .LRC update automatically.
+        <div class="export-section">
+          <h3>Download Subtitle &amp; Lyric Files</h3>
+          <div class="export-grid">
+            <button id="downloadEnhancedBtn" class="secondary-btn">⬇ Karaoke .LRC (Word-Level)</button>
+            <button id="downloadStandardBtn" class="secondary-btn">⬇ Standard .LRC (Line-Level)</button>
+            <button id="downloadSrtBtn" class="secondary-btn">⬇ SubRip .SRT (YouTube/Premiere)</button>
+            <button id="downloadVttBtn" class="secondary-btn">⬇ WebVTT .VTT (Web Video)</button>
+            <button id="downloadTxtBtn" class="secondary-btn">⬇ Plain Transcript .TXT</button>
+          </div>
         </div>
-        <div id="linesContainer" class="lines-container">
-          <div class="empty-state">No timed lyrics yet. Load media and click <strong>Auto-Time & Generate LRC</strong> or <strong>Sync Pasted Lyrics</strong>.</div>
-        </div>
-        <button id="addLineBtn" class="secondary-btn full-width">+ Add New Lyric Line at Current Playhead</button>
       </div>
-
-      <!-- Tab 3: Raw .LRC Text Editor -->
-      <div id="rawLrcEditor" class="tab-content">
-        <div class="editor-hint">
-          Edit Enhanced Karaoke <code>[mm:ss.xx]&lt;mm:ss.xx&gt;Word</code> or Standard <code>[mm:ss.xx]Line</code> tags directly.
-        </div>
-        <textarea id="rawLrcTextarea" spellcheck="false" placeholder="[00:12.34]<00:12.34>Sample <00:12.80>karaoke <00:13.25>lyrics..."></textarea>
-        <button id="applyRawLrcBtn" class="primary-btn">Apply Raw .LRC to Preview</button>
-      </div>
-    </section>
-  </main>
+    </div>
+  </div>
 
   <script src="app.js"></script>
 </body>

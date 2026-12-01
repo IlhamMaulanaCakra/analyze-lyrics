@@ -19,25 +19,52 @@ const upload = multer({
 });
 
 app.use(express.static(path.join(__dirname, 'public')));
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '20mb' }));
 
 let transcriberPromise = null;
 let loadedModelName = null;
 
-async function getTranscriber(modelName = 'onnx-community/whisper-small') {
+function ensureTimestampedModel(modelName) {
+  const raw = (modelName || 'onnx-community/whisper-small_timestamped').trim();
+  const baseModels = new Set([
+    'onnx-community/whisper-tiny',
+    'onnx-community/whisper-base',
+    'onnx-community/whisper-small',
+    'onnx-community/whisper-medium',
+    'onnx-community/whisper-large-v3-turbo'
+  ]);
+  if (baseModels.has(raw)) {
+    return `${raw}_timestamped`;
+  }
+  return raw;
+}
+
+async function getTranscriber(requestedModel = 'onnx-community/whisper-small_timestamped') {
+  const modelName = ensureTimestampedModel(requestedModel);
   if (transcriberPromise && loadedModelName === modelName) {
     return transcriberPromise;
   }
   loadedModelName = modelName;
   transcriberPromise = (async () => {
     const { pipeline } = await import('@huggingface/transformers');
-    console.log(`[AI] Loading Whisper model: ${modelName}...`);
-    const pipe = await pipeline('automatic-speech-recognition', modelName, {
-      dtype: 'q8',
-    });
-    console.log(`[AI] Model ${modelName} ready.`);
-    return pipe;
-  })();
+    console.log(`[AI] Loading Whisper timestamped model: ${modelName}...`);
+    try {
+      const pipe = await pipeline('automatic-speech-recognition', modelName, {
+        dtype: 'q8',
+      });
+      console.log(`[AI] Model ${modelName} (q8) ready.`);
+      return pipe;
+    } catch (q8Err) {
+      console.warn(`[AI] q8 load failed for ${modelName}, falling back to default dtype:`, q8Err.message);
+      const pipe = await pipeline('automatic-speech-recognition', modelName);
+      console.log(`[AI] Model ${modelName} (default) ready.`);
+      return pipe;
+    }
+  })().catch((err) => {
+    transcriberPromise = null;
+    loadedModelName = null;
+    throw err;
+  });
   return transcriberPromise;
 }
 
@@ -122,7 +149,6 @@ function alignKnownLyricsToWhisper(knownLyricsText, whisperChunks, totalAudioDur
 
   const targetWords = [];
   rawLines.forEach((lineText, lineIdx) => {
-    // Strip any accidental LRC timestamps if user pasted an existing LRC
     const cleanLine = lineText.replace(/^\[\d+:\d+(?:\.\d+)?\]/g, '').replace(/<\d+:\d+(?:\.\d+)?>/g, '').trim();
     const parts = cleanLine.split(/\s+/).filter(Boolean);
     parts.forEach((w, wordIdxInLine) => {
@@ -149,11 +175,11 @@ function alignKnownLyricsToWhisper(knownLyricsText, whisperChunks, totalAudioDur
   if (asrWords.length > 0) {
     const N = targetWords.length;
     const M = asrWords.length;
-    const GAP_TARGET = -0.35; // Penalty for Whisper missing a sung word
-    const GAP_ASR = -0.25;    // Penalty for Whisper hallucinating an extra word
+    const GAP_TARGET = -0.35;
+    const GAP_ASR = -0.25;
 
     const score = Array.from({ length: N + 1 }, () => new Float32Array(M + 1));
-    const trace = Array.from({ length: N + 1 }, () => new Uint8Array(M + 1)); // 1=diag, 2=up(skip target), 3=left(skip asr)
+    const trace = Array.from({ length: N + 1 }, () => new Uint8Array(M + 1));
 
     for (let i = 1; i <= N; i++) {
       score[i][0] = i * GAP_TARGET;
@@ -186,7 +212,6 @@ function alignKnownLyricsToWhisper(knownLyricsText, whisperChunks, totalAudioDur
       }
     }
 
-    // Backtrack
     let i = N;
     let j = M;
     while (i > 0 || j > 0) {
@@ -205,7 +230,6 @@ function alignKnownLyricsToWhisper(knownLyricsText, whisperChunks, totalAudioDur
     }
   }
 
-  // Interpolate timestamps for any target words Whisper missed
   let idx = 0;
   while (idx < targetWords.length) {
     if (targetWords[idx].matchedStart !== null) {
@@ -234,7 +258,6 @@ function alignKnownLyricsToWhisper(knownLyricsText, whisperChunks, totalAudioDur
     idx = endGap;
   }
 
-  // Reconstruct exact user lines with synchronized word timings
   const linesMap = new Map();
   for (const tw of targetWords) {
     if (!linesMap.has(tw.lineIdx)) {
@@ -249,7 +272,6 @@ function alignKnownLyricsToWhisper(knownLyricsText, whisperChunks, totalAudioDur
 
   const lines = [];
   for (const [, words] of [...linesMap.entries()].sort((a, b) => a[0] - b[0])) {
-    // Ensure monotonic non-overlapping words inside line
     for (let w = 0; w < words.length - 1; w++) {
       if (words[w].end > words[w + 1].start) {
         words[w].end = words[w + 1].start;
@@ -265,7 +287,7 @@ function alignKnownLyricsToWhisper(knownLyricsText, whisperChunks, totalAudioDur
   return lines;
 }
 
-function groupWordsIntoLines(chunks, maxChars = 48, pauseThreshold = 1.1) {
+function groupWordsIntoLines(chunks, maxChars = 36, pauseThreshold = 1.0) {
   if (!chunks || chunks.length === 0) return [];
 
   const lines = [];
@@ -274,7 +296,7 @@ function groupWordsIntoLines(chunks, maxChars = 48, pauseThreshold = 1.1) {
 
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i];
-    const wordText = chunk.text.trim();
+    const wordText = (chunk.text || '').trim();
     if (!wordText) continue;
 
     const start = Array.isArray(chunk.timestamp) ? (chunk.timestamp[0] ?? 0) : 0;
@@ -319,7 +341,7 @@ function groupWordsIntoLines(chunks, maxChars = 48, pauseThreshold = 1.1) {
 function buildEnhancedLrc(lines, metadata = {}) {
   const header = [];
   if (metadata.title) header.push(`[ti:${metadata.title}]`);
-  header.push(`[by:Karaoke LRC Studio]`);
+  header.push(`[by:LyricFlow Studio]`);
 
   const body = lines.map(line => {
     const lineStartTag = `[${formatLrcTimestamp(line.start)}]`;
@@ -335,7 +357,7 @@ function buildEnhancedLrc(lines, metadata = {}) {
 function buildStandardLrc(lines, metadata = {}) {
   const header = [];
   if (metadata.title) header.push(`[ti:${metadata.title}]`);
-  header.push(`[by:Karaoke LRC Studio]`);
+  header.push(`[by:LyricFlow Studio]`);
 
   const body = lines.map(line => {
     const lineStartTag = `[${formatLrcTimestamp(line.start)}]`;
@@ -346,6 +368,117 @@ function buildStandardLrc(lines, metadata = {}) {
   return [...header, '', ...body].join('\n');
 }
 
+// Convert #RRGGBB + alpha(0..1) to ASS &HAABBGGRR format (AA: 00 opaque, FF transparent)
+function hexToAssColor(hex, opacity = 1) {
+  const clean = (hex || '#ffffff').replace('#', '');
+  const r = clean.slice(0, 2) || 'ff';
+  const g = clean.slice(2, 4) || 'ff';
+  const b = clean.slice(4, 6) || 'ff';
+  const alphaByte = Math.round((1 - Math.max(0, Math.min(1, opacity))) * 255);
+  const a = alphaByte.toString(16).padStart(2, '0').toUpperCase();
+  return `&H${a}${b}${g}${r}`.toUpperCase();
+}
+
+function formatAssTime(seconds) {
+  const s = Math.max(0, Number(seconds) || 0);
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = Math.floor(s % 60);
+  const cs = Math.floor((s - Math.floor(s)) * 100);
+  return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+
+function escapeAssText(text) {
+  return String(text || '').replace(/\\/g, '\\\\').replace(/\{/g, '\\{').replace(/\}/g, '\\}');
+}
+
+function buildAssContent(lines, style = {}, resolution = { width: 1280, height: 720 }) {
+  const {
+    fontFamily = 'Arial',
+    fontSize = 32,
+    bold = true,
+    uppercase = false,
+    baseColor = '#ffffff',
+    highlightColor = '#00f5d4',
+    outlineColor = '#000000',
+    outlineWidth = 2,
+    bgColor = '#000000',
+    bgOpacity = 0.72,
+    posY = 82, // 0..100 percentage from top
+    animation = 'sweep',
+    offset = 0
+  } = style;
+
+  const scaleFactor = resolution.height / 480;
+  const assFontSize = Math.max(18, Math.round(Number(fontSize) * scaleFactor));
+  const primaryColor = hexToAssColor(highlightColor, 1);
+  const secondaryColor = hexToAssColor(baseColor, 1);
+  const assOutlineColor = hexToAssColor(outlineColor, 1);
+  const assBackColor = hexToAssColor(bgColor, Number(bgOpacity));
+  const borderStyle = Number(bgOpacity) > 0.05 ? 3 : 1;
+  const marginV = Math.max(20, Math.round(((100 - Number(posY)) / 100) * resolution.height));
+  const cleanFont = String(fontFamily).split(',')[0].replace(/['"]/g, '').trim() || 'Arial';
+
+  const header = [
+    '[Script Info]',
+    'ScriptType: v4.00+',
+    `PlayResX: ${resolution.width}`,
+    `PlayResY: ${resolution.height}`,
+    'WrapStyle: 0',
+    'ScaledBorderAndShadow: yes',
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    `Style: Default,${cleanFont},${assFontSize},${primaryColor},${secondaryColor},${assOutlineColor},${assBackColor},${bold ? -1 : 0},0,0,0,100,100,0,0,${borderStyle},${Number(outlineWidth) || 2},0,2,40,40,${marginV},1`,
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text'
+  ];
+
+  const events = [];
+  for (const line of lines || []) {
+    if (!line.words || line.words.length === 0) continue;
+    const startSec = Math.max(0, Number(line.start) + Number(offset));
+    const endSec = Math.max(startSec + 0.2, Number(line.end) + Number(offset));
+
+    let textStr = '';
+    if (animation === 'none') {
+      const rawText = line.words.map(w => w.word).join(' ');
+      textStr = escapeAssText(uppercase ? rawText.toUpperCase() : rawText);
+    } else {
+      const tag = animation === 'sweep' ? '\\kf' : '\\k';
+      textStr = line.words.map((w, idx) => {
+        const wText = escapeAssText(uppercase ? w.word.toUpperCase() : w.word);
+        const durCs = Math.max(5, Math.round((Number(w.end) - Number(w.start)) * 100));
+        return `{${tag}${durCs}}${wText}${idx < line.words.length - 1 ? ' ' : ''}`;
+      }).join('');
+    }
+
+    events.push(`Dialogue: 0,${formatAssTime(startSec)},${formatAssTime(endSec)},Default,,0,0,0,,${textStr}`);
+  }
+
+  return [...header, ...events].join('\n');
+}
+
+async function probeHasVideoStream(filePath) {
+  try {
+    const { stdout } = await execFileAsync('ffprobe', [
+      '-v', 'error',
+      '-select_streams', 'v:0',
+      '-show_entries', 'stream=codec_type',
+      '-of', 'csv=p=0',
+      filePath
+    ]);
+    return stdout.trim().includes('video');
+  } catch {
+    return false;
+  }
+}
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, loadedModel: loadedModelName });
+});
+
 app.post('/api/transcribe', upload.single('media'), async (req, res) => {
   if (!req.file) {
     return res.status(400).json({ error: 'No audio or video file uploaded.' });
@@ -354,8 +487,9 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
   const inputPath = req.file.path;
   const wavPath = `${inputPath}.wav`;
   const language = req.body.language && req.body.language !== 'auto' ? req.body.language : null;
-  const modelName = req.body.model || 'onnx-community/whisper-small';
+  const modelName = ensureTimestampedModel(req.body.model);
   const knownLyrics = (req.body.knownLyrics || '').trim();
+  const maxChars = Math.max(10, Math.min(80, parseInt(req.body.maxChars, 10) || 36));
 
   try {
     console.log(`[Audio] Extracting 16kHz mono WAV from ${req.file.originalname}...`);
@@ -364,7 +498,7 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
     const totalDuration = audioFloat32.length / 16000;
 
     const transcriber = await getTranscriber(modelName);
-    console.log(`[AI] Running Whisper (${language || 'auto'}) • Mode: ${knownLyrics ? 'Forced Lyrics Sync' : 'Auto-Transcribe'}...`);
+    console.log(`[AI] Running Whisper (${language || 'auto'}) • Model: ${modelName} • Mode: ${knownLyrics ? 'Forced Lyrics Sync' : 'Auto-Transcribe'}...`);
 
     const options = {
       chunk_length_s: 30,
@@ -380,7 +514,7 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
 
     const lines = knownLyrics
       ? alignKnownLyricsToWhisper(knownLyrics, chunks, totalDuration)
-      : groupWordsIntoLines(chunks);
+      : groupWordsIntoLines(chunks, maxChars);
 
     const title = path.parse(req.file.originalname).name;
     const enhancedLrc = buildEnhancedLrc(lines, { title });
@@ -388,6 +522,7 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
 
     res.json({
       title,
+      modelUsed: modelName,
       mode: knownLyrics ? 'aligned' : 'transcribed',
       lines,
       enhancedLrc,
@@ -407,8 +542,89 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
   }
 });
 
+app.post('/api/export-video', upload.single('media'), async (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ error: 'No media file provided for video export.' });
+  }
+
+  const inputFileName = path.basename(req.file.path);
+  const assFileName = `${inputFileName}.ass`;
+  const outputFileName = `${inputFileName}_karaoke.mp4`;
+  const inputPath = req.file.path;
+  const assPath = path.join(uploadDir, assFileName);
+  const outputPath = path.join(uploadDir, outputFileName);
+
+  try {
+    const lines = JSON.parse(req.body.lines || '[]');
+    const style = JSON.parse(req.body.style || '{}');
+    const aspectRatio = req.body.aspectRatio || '16:9';
+    const title = (req.body.title || path.parse(req.file.originalname).name || 'karaoke').replace(/[^\w\- ]+/g, '_');
+
+    const resolutions = {
+      '16:9': { width: 1280, height: 720 },
+      '9:16': { width: 720, height: 1280 },
+      '1:1': { width: 1080, height: 1080 },
+      '4:5': { width: 864, height: 1080 }
+    };
+    const resDim = resolutions[aspectRatio] || resolutions['16:9'];
+
+    const assContent = buildAssContent(lines, style, resDim);
+    fs.writeFileSync(assPath, assContent, 'utf8');
+
+    const hasVideo = await probeHasVideoStream(inputPath);
+    console.log(`[Export] Rendering ${aspectRatio} (${resDim.width}x${resDim.height}) MP4 with burned-in captions (hasVideo=${hasVideo})...`);
+
+    let ffmpegArgs;
+    if (hasVideo) {
+      const vf = `scale=${resDim.width}:${resDim.height}:force_original_aspect_ratio=decrease,pad=${resDim.width}:${resDim.height}:(ow-iw)/2:(oh-ih)/2:color=#0b0d12,ass=${assFileName}`;
+      ffmpegArgs = [
+        '-y',
+        '-i', inputFileName,
+        '-vf', vf,
+        '-c:v', 'libx264',
+        '-preset', 'fast',
+        '-crf', '22',
+        '-c:a', 'aac',
+        '-b:a', '192k',
+        '-movflags', '+faststart',
+        outputFileName
+      ];
+    } else {
+      ffmpegArgs = [
+        '-y',
+        '-f', 'lavfi',
+        '-i', `color=c=#111420:s=${resDim.width}x${resDim.height}:r=30`,
+        '-i', inputFileName,
+        '-vf', `ass=${assFileName}`,
+        '-c:v', 'libx264',
+        '-preset', 'fast',
+        '-crf', '22',
+        '-c:a', 'aac',
+        '-b:a', '192k',
+        '-shortest',
+        '-movflags', '+faststart',
+        outputFileName
+      ];
+    }
+
+    await execFileAsync('ffmpeg', ffmpegArgs, { cwd: uploadDir, maxBuffer: 50 * 1024 * 1024 });
+
+    res.download(outputPath, `${title}_subtitled.mp4`, () => {
+      fs.unlink(inputPath, () => {});
+      fs.unlink(assPath, () => {});
+      fs.unlink(outputPath, () => {});
+    });
+  } catch (err) {
+    console.error('[Export Error]', err);
+    fs.unlink(inputPath, () => {});
+    fs.unlink(assPath, () => {});
+    fs.unlink(outputPath, () => {});
+    res.status(500).json({ error: err.message || 'Video export failed.' });
+  }
+});
+
 app.listen(PORT, () => {
   console.log(`\n====================================================`);
-  console.log(`  Karaoke LRC Studio running at http://localhost:${PORT}`);
+  console.log(`  LyricFlow Studio (Kapwing-style) at http://localhost:${PORT}`);
   console.log(`====================================================\n`);
 });
