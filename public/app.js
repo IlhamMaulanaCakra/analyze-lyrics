@@ -17,6 +17,13 @@ const statusPill = document.getElementById('statusPill');
 const statusSpinner = document.getElementById('statusSpinner');
 const statusText = document.getElementById('statusText');
 
+const engineSelect = document.getElementById('engineSelect');
+const groqOptionsBox = document.getElementById('groqOptionsBox');
+const localOptionsBox = document.getElementById('localOptionsBox');
+const groqModelSelect = document.getElementById('groqModelSelect');
+const groqEnvBadge = document.getElementById('groqEnvBadge');
+const groqKeyField = document.getElementById('groqKeyField');
+const groqApiKeyInput = document.getElementById('groqApiKeyInput');
 const languageSelect = document.getElementById('languageSelect');
 const modelSelect = document.getElementById('modelSelect');
 const densityRange = document.getElementById('densityRange');
@@ -479,6 +486,39 @@ document.addEventListener('keydown', (e) => {
 // ============================================================
 // AI Transcription & Forced Lyrics Alignment
 // ============================================================
+let serverHasGroqKey = false;
+
+function updateEngineUI() {
+  const isGroq = engineSelect.value === 'groq';
+  groqOptionsBox.classList.toggle('hidden', !isGroq);
+  localOptionsBox.classList.toggle('hidden', isGroq);
+  if (isGroq) {
+    groqEnvBadge.classList.toggle('hidden', !serverHasGroqKey);
+    groqKeyField.classList.toggle('hidden', serverHasGroqKey);
+  }
+}
+
+engineSelect.addEventListener('change', updateEngineUI);
+
+const savedGroqKey = localStorage.getItem('lyricflow_groq_key') || '';
+if (savedGroqKey) groqApiKeyInput.value = savedGroqKey;
+groqApiKeyInput.addEventListener('input', () => {
+  localStorage.setItem('lyricflow_groq_key', groqApiKeyInput.value.trim());
+});
+
+fetch('/api/health')
+  .then(r => r.json())
+  .then(info => {
+    serverHasGroqKey = Boolean(info.hasGroqKey);
+    if (!serverHasGroqKey && !groqApiKeyInput.value.trim()) {
+      engineSelect.value = 'local';
+    } else {
+      engineSelect.value = 'groq';
+    }
+    updateEngineUI();
+  })
+  .catch(() => updateEngineUI());
+
 densityRange.addEventListener('input', () => {
   densityVal.textContent = densityRange.value;
 });
@@ -492,21 +532,31 @@ clearLyricsBtn.addEventListener('click', () => {
 async function runAnalysis(usePastedLyrics = false) {
   if (!currentFile) return;
   const knownLyrics = usePastedLyrics ? knownLyricsTextarea.value.trim() : '';
+  const engine = engineSelect.value;
 
   analyzeBtn.disabled = true;
   syncPastedBtn.disabled = true;
   showStatus(
-    knownLyrics
-      ? 'Aligning your pasted lyrics word-by-word...'
-      : 'Running Whisper AI auto-subtitles (first run downloads model)...',
+    engine === 'groq'
+      ? (knownLyrics ? '⚡ Groq Cloud aligning your lyrics (~2s)...' : '⚡ Groq Cloud transcribing with word timestamps (~2s)...')
+      : (knownLyrics ? 'Aligning pasted lyrics locally (CPU)...' : 'Running Local Whisper (CPU)...'),
     true
   );
 
   const formData = new FormData();
   formData.append('media', currentFile);
+  formData.append('engine', engine);
   formData.append('language', languageSelect.value);
-  formData.append('model', modelSelect.value);
   formData.append('maxChars', densityRange.value);
+
+  if (engine === 'groq') {
+    formData.append('groqModel', groqModelSelect.value);
+    const manualKey = groqApiKeyInput.value.trim();
+    if (manualKey) formData.append('groqApiKey', manualKey);
+  } else {
+    formData.append('model', modelSelect.value);
+  }
+
   if (knownLyrics) {
     formData.append('knownLyrics', knownLyrics);
   }
@@ -525,7 +575,8 @@ async function runAnalysis(usePastedLyrics = false) {
 
     refreshAllEditors();
     switchPanel('subtitlesPanel');
-    showStatus(`Ready • ${lyricLines.length} lines (${data.mode === 'aligned' ? 'Synced' : 'Auto-Subtitled'})`, false);
+    const secLabel = data.elapsedSec ? ` in ${data.elapsedSec}s` : '';
+    showStatus(`Done${secLabel} • ${lyricLines.length} lines (${data.mode === 'aligned' ? 'Synced' : 'Auto-Subtitled'})`, false);
   } catch (err) {
     showStatus(`Error: ${err.message}`, false);
   } finally {

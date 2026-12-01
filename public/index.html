@@ -78,6 +78,13 @@
         <div class="auto-gen-card">
           <div class="card-row">
             <label class="field-label">
+              <span>AI Engine</span>
+              <select id="engineSelect">
+                <option value="groq" selected>⚡ Groq Cloud (~2s)</option>
+                <option value="local">💻 Local Offline (CPU)</option>
+              </select>
+            </label>
+            <label class="field-label">
               <span>Language</span>
               <select id="languageSelect">
                 <option value="auto">Auto-Detect</option>
@@ -90,12 +97,30 @@
                 <option value="mandarin">Chinese</option>
               </select>
             </label>
+          </div>
+
+          <div id="groqOptionsBox" class="engine-options">
             <label class="field-label">
-              <span>Whisper Model</span>
+              <span>Groq Model</span>
+              <select id="groqModelSelect">
+                <option value="whisper-large-v3-turbo" selected>Whisper Large v3 Turbo (Fastest)</option>
+                <option value="whisper-large-v3">Whisper Large v3 (Max Accuracy)</option>
+              </select>
+            </label>
+            <div id="groqEnvBadge" class="env-badge hidden">✓ Groq API Key loaded from .env</div>
+            <label id="groqKeyField" class="field-label">
+              <span>Groq API Key (optional if set in .env)</span>
+              <input type="password" id="groqApiKeyInput" placeholder="gsk_..." autocomplete="off" />
+            </label>
+          </div>
+
+          <div id="localOptionsBox" class="engine-options hidden">
+            <label class="field-label">
+              <span>Local Whisper Model</span>
               <select id="modelSelect">
-                <option value="onnx-community/whisper-tiny_timestamped">Tiny (Fast ~120MB)</option>
+                <option value="onnx-community/whisper-tiny_timestamped" selected>Tiny (Fastest CPU ~120MB)</option>
                 <option value="onnx-community/whisper-base_timestamped">Base (Balanced ~200MB)</option>
-                <option value="onnx-community/whisper-small_timestamped" selected>Small (Best ~500MB)</option>
+                <option value="onnx-community/whisper-small_timestamped">Small (Slow CPU ~500MB)</option>
               </select>
             </label>
           </div>

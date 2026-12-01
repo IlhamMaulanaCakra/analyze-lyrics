@@ -10,6 +10,23 @@ const execFileAsync = promisify(execFile);
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// Load .env file if present (zero dependencies)
+const envPath = path.join(__dirname, '.env');
+if (fs.existsSync(envPath)) {
+  const envContent = fs.readFileSync(envPath, 'utf8');
+  for (const line of envContent.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    const val = trimmed.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+    if (key && !(key in process.env)) {
+      process.env[key] = val;
+    }
+  }
+}
+
 const uploadDir = path.join(__dirname, 'uploads');
 fs.mkdirSync(uploadDir, { recursive: true });
 
@@ -23,6 +40,101 @@ app.use(express.json({ limit: '20mb' }));
 
 let transcriberPromise = null;
 let loadedModelName = null;
+let isTranscribing = false;
+
+const GROQ_LANG_MAP = {
+  english: 'en',
+  indonesian: 'id',
+  japanese: 'ja',
+  korean: 'ko',
+  spanish: 'es',
+  french: 'fr',
+  mandarin: 'zh',
+  chinese: 'zh'
+};
+
+function extractAudioMp3ForCloud(inputPath, outputPath) {
+  return execFileAsync('ffmpeg', [
+    '-y',
+    '-i', inputPath,
+    '-vn',
+    '-ar', '16000',
+    '-ac', '1',
+    '-b:a', '64k',
+    outputPath
+  ]);
+}
+
+async function probeDurationSeconds(filePath) {
+  try {
+    const { stdout } = await execFileAsync('ffprobe', [
+      '-v', 'error',
+      '-show_entries', 'format=duration',
+      '-of', 'csv=p=0',
+      filePath
+    ]);
+    return Math.max(0, parseFloat(stdout.trim()) || 0);
+  } catch {
+    return 0;
+  }
+}
+
+async function transcribeWithGroq(mp3Path, { apiKey, model = 'whisper-large-v3-turbo', language = null }) {
+  const fileBuffer = fs.readFileSync(mp3Path);
+  const formData = new FormData();
+  formData.append('file', new Blob([fileBuffer], { type: 'audio/mpeg' }), 'audio.mp3');
+  formData.append('model', model);
+  formData.append('response_format', 'verbose_json');
+  formData.append('timestamp_granularities[]', 'word');
+  formData.append('timestamp_granularities[]', 'segment');
+
+  if (language && language !== 'auto') {
+    const iso = GROQ_LANG_MAP[language.toLowerCase()] || language.toLowerCase();
+    formData.append('language', iso);
+  }
+
+  const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`
+    },
+    body: formData
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => '');
+    throw new Error(`Groq API error (${response.status}): ${errText || response.statusText}`);
+  }
+
+  const data = await response.json();
+  let chunks = [];
+
+  if (Array.isArray(data.words) && data.words.length > 0) {
+    chunks = data.words.map(w => ({
+      text: (w.word || '').trim(),
+      timestamp: [Number(w.start) || 0, Number(w.end) || (Number(w.start) || 0) + 0.25]
+    })).filter(c => c.text.length > 0);
+  } else if (Array.isArray(data.segments) && data.segments.length > 0) {
+    for (const seg of data.segments) {
+      const words = (seg.text || '').trim().split(/\s+/).filter(Boolean);
+      if (words.length === 0) continue;
+      const segStart = Number(seg.start) || 0;
+      const segEnd = Math.max(segStart + 0.2, Number(seg.end) || segStart + 1);
+      const step = (segEnd - segStart) / words.length;
+      words.forEach((word, idx) => {
+        chunks.push({
+          text: word,
+          timestamp: [segStart + idx * step, segStart + (idx + 1) * step]
+        });
+      });
+    }
+  }
+
+  return {
+    chunks,
+    duration: Number(data.duration) || 0
+  };
+}
 
 function ensureTimestampedModel(modelName) {
   const raw = (modelName || 'onnx-community/whisper-small_timestamped').trim();
@@ -476,7 +588,12 @@ async function probeHasVideoStream(filePath) {
 }
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, loadedModel: loadedModelName });
+  res.json({
+    ok: true,
+    hasGroqKey: Boolean(process.env.GROQ_API_KEY),
+    loadedModel: loadedModelName,
+    busy: isTranscribing
+  });
 });
 
 app.post('/api/transcribe', upload.single('media'), async (req, res) => {
@@ -484,37 +601,73 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
     return res.status(400).json({ error: 'No audio or video file uploaded.' });
   }
 
+  if (isTranscribing) {
+    fs.unlink(req.file.path, () => {});
+    return res.status(409).json({ error: 'Another transcription is already running. Please wait for it to finish.' });
+  }
+
+  isTranscribing = true;
   const inputPath = req.file.path;
   const wavPath = `${inputPath}.wav`;
+  const mp3Path = `${inputPath}.mp3`;
+  const engine = (req.body.engine || (process.env.GROQ_API_KEY ? 'groq' : 'local')).toLowerCase();
   const language = req.body.language && req.body.language !== 'auto' ? req.body.language : null;
-  const modelName = ensureTimestampedModel(req.body.model);
   const knownLyrics = (req.body.knownLyrics || '').trim();
   const maxChars = Math.max(10, Math.min(80, parseInt(req.body.maxChars, 10) || 36));
+  const startedAt = Date.now();
 
   try {
-    console.log(`[Audio] Extracting 16kHz mono WAV from ${req.file.originalname}...`);
-    await extractAudioWithFfmpeg(inputPath, wavPath);
-    const audioFloat32 = readWavAsFloat32(wavPath);
-    const totalDuration = audioFloat32.length / 16000;
+    let chunks = [];
+    let totalDuration = 0;
+    let modelUsed = '';
 
-    const transcriber = await getTranscriber(modelName);
-    console.log(`[AI] Running Whisper (${language || 'auto'}) • Model: ${modelName} • Mode: ${knownLyrics ? 'Forced Lyrics Sync' : 'Auto-Transcribe'}...`);
+    if (engine === 'groq') {
+      const apiKey = (req.body.groqApiKey || process.env.GROQ_API_KEY || '').trim();
+      if (!apiKey) {
+        return res.status(400).json({ error: 'No Groq API key found. Add GROQ_API_KEY to .env or paste your key in the Studio.' });
+      }
+      const groqModel = (req.body.groqModel || 'whisper-large-v3-turbo').trim();
+      modelUsed = `groq/${groqModel}`;
 
-    const options = {
-      chunk_length_s: 30,
-      stride_length_s: 5,
-      return_timestamps: 'word',
-    };
-    if (language) {
-      options.language = language;
+      console.log(`[Audio] Compressing mono MP3 for Groq Cloud from ${req.file.originalname}...`);
+      await extractAudioMp3ForCloud(inputPath, mp3Path);
+      const probedDur = await probeDurationSeconds(mp3Path);
+
+      console.log(`[Groq] Transcribing with ${groqModel} (${language || 'auto'}) • Mode: ${knownLyrics ? 'Forced Lyrics Sync' : 'Auto-Transcribe'}...`);
+      const groqResult = await transcribeWithGroq(mp3Path, { apiKey, model: groqModel, language });
+      chunks = groqResult.chunks;
+      totalDuration = groqResult.duration || probedDur;
+    } else {
+      const modelName = ensureTimestampedModel(req.body.model);
+      modelUsed = modelName;
+
+      console.log(`[Audio] Extracting 16kHz mono WAV from ${req.file.originalname}...`);
+      await extractAudioWithFfmpeg(inputPath, wavPath);
+      const audioFloat32 = readWavAsFloat32(wavPath);
+      totalDuration = audioFloat32.length / 16000;
+
+      const transcriber = await getTranscriber(modelName);
+      console.log(`[AI] Running Local Whisper (${language || 'auto'}) • Model: ${modelName} • Mode: ${knownLyrics ? 'Forced Lyrics Sync' : 'Auto-Transcribe'}...`);
+
+      const options = {
+        chunk_length_s: 30,
+        stride_length_s: 5,
+        return_timestamps: 'word',
+      };
+      if (language) {
+        options.language = language;
+      }
+
+      const result = await transcriber(audioFloat32, options);
+      chunks = result.chunks || [];
     }
-
-    const result = await transcriber(audioFloat32, options);
-    const chunks = result.chunks || [];
 
     const lines = knownLyrics
       ? alignKnownLyricsToWhisper(knownLyrics, chunks, totalDuration)
       : groupWordsIntoLines(chunks, maxChars);
+
+    const elapsedSec = Number(((Date.now() - startedAt) / 1000).toFixed(2));
+    console.log(`[Done] Generated ${lines.length} lines via ${modelUsed} in ${elapsedSec}s.`);
 
     const title = path.parse(req.file.originalname).name;
     const enhancedLrc = buildEnhancedLrc(lines, { title });
@@ -522,7 +675,9 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
 
     res.json({
       title,
-      modelUsed: modelName,
+      engine,
+      modelUsed,
+      elapsedSec,
       mode: knownLyrics ? 'aligned' : 'transcribed',
       lines,
       enhancedLrc,
@@ -537,8 +692,10 @@ app.post('/api/transcribe', upload.single('media'), async (req, res) => {
         : (err.message || 'Analysis failed.')
     });
   } finally {
+    isTranscribing = false;
     fs.unlink(inputPath, () => {});
     fs.unlink(wavPath, () => {});
+    fs.unlink(mp3Path, () => {});
   }
 });
 

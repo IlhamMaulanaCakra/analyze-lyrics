@@ -321,13 +321,34 @@ button:disabled {
   color: var(--muted);
 }
 
-select, input[type="number"], input[type="text"] {
+select, input[type="number"], input[type="text"], input[type="password"] {
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 5px 7px;
   font-size: 0.78rem;
+}
+
+.engine-options {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.engine-options.hidden,
+.env-badge.hidden,
+.field-label.hidden {
+  display: none;
+}
+
+.env-badge {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  border-radius: 6px;
+  padding: 5px 8px;
 }
 
 .density-row {
